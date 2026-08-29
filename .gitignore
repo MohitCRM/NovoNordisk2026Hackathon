@@ -1,0 +1,19 @@
+# Ignore virtual environments
+venv/
+node_modules/
+
+# Ignore data and output files in root
+*.csv
+*.parquet
+
+# Standard Python ignore rules
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node/Vite build output
+dist/
+build/
+.DS_Store
+
+Inventry_Corridor_Alert_Weekly_Aug2026_Jul2027.xlsx
