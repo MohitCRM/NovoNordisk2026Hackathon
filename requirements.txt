@@ -5,3 +5,5 @@ pyarrow
 prophet
 lightgbm
 scikit-learn
+fastapi
+uvicorn
