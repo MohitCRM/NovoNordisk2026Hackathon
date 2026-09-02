@@ -38,40 +38,38 @@ const dohTrajectoryPointSchema = new Schema(
 
 const forecastSchema = new Schema(
   {
-    forecast_id: {
-      type: String,
-      required: true,
-      unique: true,
-      index: true,
-    },
     series_id: {
-      type: String,
+      type: Schema.Types.ObjectId,
+      ref: 'Series',
       required: true,
       index: true,
     },
-    // Week the forecast was generated FROM (e.g. "2026-W36" or "2026-08-03")
     generated_at_week: {
       type: String,
       required: true,
     },
     horizon_weeks: {
       type: Number,
-      default: 8,
       required: true,
+      default: 12
+    },
+    method: {
+      type: String,
+      enum: ["lightgbm_quantile", "chronos_zero_shot"],
+      required: true
+    },
+    multistep_strategy: {
+      type: String,
+      enum: ["direct", "recursive", null],
+      default: null
+    },
+    model_registry_id: {
+      type: String,
+      default: null
     },
     demand_forecast: [demandSupplyPointSchema],
     supply_forecast: [demandSupplyPointSchema],
     doh_trajectory: [dohTrajectoryPointSchema],
-    model: {
-      type: String,
-      default: "chronos-t5-small",
-      required: true,
-    },
-    refit_type: {
-      type: String,
-      enum: ["refresh", "full_refit"],
-      default: "refresh",
-    },
   },
   {
     timestamps: true,

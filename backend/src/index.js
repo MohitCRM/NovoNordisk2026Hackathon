@@ -9,9 +9,9 @@ const app = express();
 
 app.use(cors({ origin: 'http://localhost:5173', credentials: true }));
 app.use(express.json());
-app.use("/countries", countryRoutes);
+// app.use("/countries", countryRoutes);
 app.use("/series", seriesRoutes);
-app.use("/python", pythonRoutes);
+// app.use("/python", pythonRoutes);
 
 const initialiseconnection = async () => {
     try {

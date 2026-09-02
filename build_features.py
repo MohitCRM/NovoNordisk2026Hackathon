@@ -51,13 +51,18 @@ def build_features(df, max_horizon):
     for col in ['Demand For Week', 'Inventory']:
         for lag in LAGS:
             df[f'{col}_lag{lag}'] = grouped[col].shift(lag)
+
+        # Shift once per column and reuse for every window/stat combo --
+        # the original code called .shift(1) inside each of the 4
+        # (window x stat) lambdas separately, i.e. 4 redundant group-by
+        # passes per column. Shifting once and re-grouping the shifted
+        # series is equivalent but avoids that repeated work.
+        shifted = grouped[col].shift(1)
+        shifted_grouped = shifted.groupby([df[k] for k in KEY], sort=False)
         for win in ROLL_WINDOWS:
-            df[f'{col}_rollmean{win}'] = grouped[col].transform(
-                lambda s, w=win: s.shift(1).rolling(w).mean()
-            )
-            df[f'{col}_rollstd{win}'] = grouped[col].transform(
-                lambda s, w=win: s.shift(1).rolling(w).std()
-            )
+            roll = shifted_grouped.rolling(win)
+            df[f'{col}_rollmean{win}'] = roll.mean().reset_index(level=KEY, drop=True)
+            df[f'{col}_rollstd{win}'] = roll.std().reset_index(level=KEY, drop=True)
 
     # current-week known columns as features (these are "known now",
     # not future info -- e.g. Safety Stock Days policy, current supply
@@ -72,7 +77,7 @@ def build_features(df, max_horizon):
     # multi-horizon targets: value H weeks ahead, within the same series
     for h in range(1, max_horizon + 1):
         df[f'target_demand_h{h}'] = grouped['Demand For Week'].shift(-h)
-        df[f'target_inventory_h{h}'] = grouped['Inventory'].shift(-h)
+        df[f'target_supply_h{h}'] = grouped['Total Supply'].shift(-h)
 
     return df, current_feats
 
@@ -82,6 +87,10 @@ def main():
     parser.add_argument('--input', type=str, default='long_format.parquet')
     parser.add_argument('--max_horizon', type=int, default=8)
     parser.add_argument('--output', type=str, default='features.parquet')
+    parser.add_argument('--also_csv', action='store_true',
+                         help='Also write a .csv copy of the (wide) features file. '
+                              'Off by default -- nothing downstream needs it, and it is '
+                              'the largest file in the pipeline.')
     args = parser.parse_args()
 
     df = pd.read_parquet(args.input)
@@ -93,8 +102,9 @@ def main():
         feat_df[c] = feat_df[c].astype('category')
 
     feat_df.to_parquet(args.output, index=False)
-    csv_output = args.output.rsplit('.', 1)[0] + '.csv'
-    feat_df.to_csv(csv_output, index=False)
+    if args.also_csv:
+        csv_output = args.output.rsplit('.', 1)[0] + '.csv'
+        feat_df.to_csv(csv_output, index=False)
 
     lag_cols = [c for c in feat_df.columns if '_lag' in c or '_roll' in c]
     print(f'Built features for {feat_df[KEY].drop_duplicates().shape[0]} series, '
@@ -102,7 +112,10 @@ def main():
     print(f'Lag/rolling feature columns: {len(lag_cols)}')
     print(f'Current-week feature columns: {len(current_feats)}')
     print(f'Categorical columns: {CAT_COLS}')
-    print(f'Saved {args.output} and {csv_output}')
+    if args.also_csv:
+        print(f'Saved {args.output} and {args.output.rsplit(".", 1)[0]}.csv')
+    else:
+        print(f'Saved {args.output}')
 
 
 if __name__ == '__main__':

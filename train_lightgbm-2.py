@@ -83,9 +83,18 @@ def train_one_horizon(train_df, feature_cols, target_col):
     train_rows = train_df.dropna(subset=[target_col])
     X = train_rows[feature_cols]
     y = train_rows[target_col]
-    model = lgb.LGBMRegressor(**LGBM_PARAMS)
-    model.fit(X, y, categorical_feature=CAT_COLS)
-    return model
+    
+    models = {}
+    for alpha, name in [(0.1, 'lower'), (0.5, 'point'), (0.9, 'upper')]:
+        params = LGBM_PARAMS.copy()
+        params['objective'] = 'quantile'
+        params['alpha'] = alpha
+        if 'metric' in params:
+            del params['metric']
+        model = lgb.LGBMRegressor(**params)
+        model.fit(X, y, categorical_feature=CAT_COLS)
+        models[name] = model
+    return models
 
 
 def backtest(feat_df, max_horizon, test_frac):
@@ -107,13 +116,13 @@ def backtest(feat_df, max_horizon, test_frac):
 
     for h in range(1, max_horizon + 1):
         d_target = f'target_demand_h{h}'
-        i_target = f'target_inventory_h{h}'
+        s_target = f'target_supply_h{h}'
 
-        d_model = train_one_horizon(train_df, feature_cols, d_target)
-        i_model = train_one_horizon(train_df, feature_cols, i_target)
+        d_models = train_one_horizon(train_df, feature_cols, d_target)
+        s_models = train_one_horizon(train_df, feature_cols, s_target)
 
         # rows whose target (h weeks ahead) lands within the held-out window
-        eval_rows = train_df.dropna(subset=[d_target, i_target]).copy()
+        eval_rows = train_df.dropna(subset=[d_target, s_target]).copy()
         target_week_index = eval_rows['week_start'].map(week_to_idx) + h
         in_test = target_week_index >= (n_weeks - test_n)
         eval_rows = eval_rows[in_test]
@@ -121,16 +130,26 @@ def backtest(feat_df, max_horizon, test_frac):
             continue
 
         X_eval = eval_rows[feature_cols]
-        d_pred = d_model.predict(X_eval)
-        i_pred = i_model.predict(X_eval)
+        
+        d_lower = d_models['lower'].predict(X_eval)
+        d_pred = d_models['point'].predict(X_eval)
+        d_upper = d_models['upper'].predict(X_eval)
+        d_lower = np.minimum(d_lower, d_pred)
+        d_upper = np.maximum(d_upper, d_pred)
+
+        s_lower = s_models['lower'].predict(X_eval)
+        s_pred = s_models['point'].predict(X_eval)
+        s_upper = s_models['upper'].predict(X_eval)
+        s_lower = np.minimum(s_lower, s_pred)
+        s_upper = np.maximum(s_upper, s_pred)
 
         d_mae, d_rmse = mae_rmse(eval_rows[d_target], d_pred)
-        i_mae, i_rmse = mae_rmse(eval_rows[i_target], i_pred)
+        s_mae, s_rmse = mae_rmse(eval_rows[s_target], s_pred)
         d_wape = wape(eval_rows[d_target], d_pred)
-        i_wape = wape(eval_rows[i_target], i_pred)
+        s_wape = wape(eval_rows[s_target], s_pred)
         summary_by_h.append({
             'horizon': h, 'demand_mae': d_mae, 'demand_rmse': d_rmse, 'demand_wape_pct': d_wape,
-            'inventory_mae': i_mae, 'inventory_rmse': i_rmse, 'inventory_wape_pct': i_wape,
+            'supply_mae': s_mae, 'supply_rmse': s_rmse, 'supply_wape_pct': s_wape,
             'n_rows': len(eval_rows),
         })
 
@@ -140,10 +159,12 @@ def backtest(feat_df, max_horizon, test_frac):
             'Product Group': eval_rows['Product Group'].values,
             'horizon': h,
             'target_week': eval_rows['week_start'].values,
-            'actual_demand': eval_rows[d_target].values, 'predicted_demand': d_pred,
-            'actual_inventory': eval_rows[i_target].values, 'predicted_inventory': i_pred,
+            'actual_demand': eval_rows[d_target].values, 
+            'predicted_demand': d_pred, 'predicted_demand_lower': d_lower, 'predicted_demand_upper': d_upper,
+            'actual_supply': eval_rows[s_target].values, 
+            'predicted_supply': s_pred, 'predicted_supply_lower': s_lower, 'predicted_supply_upper': s_upper,
         }))
-        print(f'  horizon {h}: demand WAPE {d_wape:.1f}% | inventory WAPE {i_wape:.1f}% '
+        print(f'  horizon {h}: demand WAPE {d_wape:.1f}% | supply WAPE {s_wape:.1f}% '
               f'({len(eval_rows)} eval rows)')
 
     detail_df = pd.concat(detail_chunks, ignore_index=True) if detail_chunks else pd.DataFrame()
@@ -152,13 +173,13 @@ def backtest(feat_df, max_horizon, test_frac):
     summary_df.to_csv('lgbm_backtest_summary.csv', index=False)
 
     overall_d_wape = wape(detail_df['actual_demand'], detail_df['predicted_demand'])
-    overall_i_wape = wape(detail_df['actual_inventory'], detail_df['predicted_inventory'])
+    overall_s_wape = wape(detail_df['actual_supply'], detail_df['predicted_supply'])
     overall_d_mae, overall_d_rmse = mae_rmse(detail_df['actual_demand'], detail_df['predicted_demand'])
-    overall_i_mae, overall_i_rmse = mae_rmse(detail_df['actual_inventory'], detail_df['predicted_inventory'])
+    overall_s_mae, overall_s_rmse = mae_rmse(detail_df['actual_supply'], detail_df['predicted_supply'])
 
     print('\n=== LightGBM overall accuracy across all series/horizons (held-out weeks) ===')
     print(f'Demand   -> MAE: {overall_d_mae:.2f} | RMSE: {overall_d_rmse:.2f} | WAPE: {overall_d_wape:.1f}%')
-    print(f'Inventory-> MAE: {overall_i_mae:.2f} | RMSE: {overall_i_rmse:.2f} | WAPE: {overall_i_wape:.1f}%')
+    print(f'Supply   -> MAE: {overall_s_mae:.2f} | RMSE: {overall_s_rmse:.2f} | WAPE: {overall_s_wape:.1f}%')
     print('Saved lgbm_backtest_details.csv and lgbm_backtest_summary.csv')
 
 
@@ -292,21 +313,36 @@ def real_forecast(feat_df, max_horizon, breadth_threshold=0.3):
         'chronic_undersupply_flag', 'current_days_on_hand',
     ]
 
+    import os
+    import pickle
+    os.makedirs('models', exist_ok=True)
+
     results = []
     for h in range(1, max_horizon + 1):
         d_target = f'target_demand_h{h}'
-        i_target = f'target_inventory_h{h}'
-        d_model = train_one_horizon(feat_df, feature_cols, d_target)
-        i_model = train_one_horizon(feat_df, feature_cols, i_target)
+        s_target = f'target_supply_h{h}'
+        d_models = train_one_horizon(feat_df, feature_cols, d_target)
+        s_models = train_one_horizon(feat_df, feature_cols, s_target)
+
+        # Save models for fast single-series inference later
+        with open(f'models/demand_h{h}.pkl', 'wb') as f:
+            pickle.dump(d_models, f)
+        with open(f'models/supply_h{h}.pkl', 'wb') as f:
+            pickle.dump(s_models, f)
 
         X_latest = latest[feature_cols]
-        d_pred = d_model.predict(X_latest)
-        i_pred = i_model.predict(X_latest)
+        d_lower = d_models['lower'].predict(X_latest)
+        d_pred = d_models['point'].predict(X_latest)
+        d_upper = d_models['upper'].predict(X_latest)
+        d_lower = np.clip(np.minimum(d_lower, d_pred), 0.01, None)
         d_pred = np.clip(d_pred, 0.01, None)
+        d_upper = np.clip(np.maximum(d_upper, d_pred), 0.01, None)
 
-        doh_pred = i_pred / (d_pred / 7.0)
-        safety_vals = latest['Safety Stock Days'].values
-        band = classify_band(doh_pred, safety_vals)
+        s_lower = s_models['lower'].predict(X_latest)
+        s_pred = s_models['point'].predict(X_latest)
+        s_upper = s_models['upper'].predict(X_latest)
+        s_lower = np.minimum(s_lower, s_pred)
+        s_upper = np.maximum(s_upper, s_pred)
 
         future_week = last_week + pd.Timedelta(weeks=h)
         chunk = pd.DataFrame({
@@ -316,10 +352,12 @@ def real_forecast(feat_df, max_horizon, breadth_threshold=0.3):
             'week_start': future_week,
             'horizon': h,
             'forecast_demand': d_pred,
-            'forecast_inventory': i_pred,
-            'forecast_days_on_hand': doh_pred,
-            'assumed_safety_stock_days': safety_vals,
-            'band': band,
+            'forecast_demand_lower': d_lower,
+            'forecast_demand_upper': d_upper,
+            'forecast_supply': s_pred,
+            'forecast_supply_lower': s_lower,
+            'forecast_supply_upper': s_upper,
+            'assumed_safety_stock_days': latest['Safety Stock Days'].values,
         })
         for c in diag_cols:
             chunk[c] = diag[c].values

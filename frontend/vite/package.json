@@ -11,10 +11,19 @@
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
+    "axios": "^1.20.0",
+    "d3-geo": "^3.1.1",
     "daisyui": "^5.7.22",
+    "lucide-react": "^1.37.0",
+    "prop-types": "^15.8.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "tailwindcss": "^4.3.3"
+    "react-is": "^19.2.8",
+    "react-router-dom": "^7.18.3",
+    "react-simple-maps": "^3.0.0",
+    "recharts": "^3.10.1",
+    "tailwindcss": "^4.3.3",
+    "topojson-client": "^3.1.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,2 +1,29 @@
 @import "tailwindcss";
-@plugin "daisyui";
+
+@theme {
+  --color-bg-flightops: #0d1117;
+  --color-card-flightops: #161b22;
+  --color-border-flightops: #30363d;
+  
+  --color-status-healthy: #238636;
+  --color-status-healthy-bg: rgba(35, 134, 54, 0.1);
+  
+  --color-status-understock: #d29922;
+  --color-status-understock-bg: rgba(210, 153, 34, 0.1);
+  
+  --color-status-risk: #f85149;
+  --color-status-risk-bg: rgba(248, 81, 73, 0.1);
+  
+  --color-status-overstock: #58a6ff;
+  --color-status-overstock-bg: rgba(88, 166, 255, 0.1);
+
+  --color-text-primary: #e6edf3;
+  --color-text-secondary: #848d97;
+}
+
+body {
+  background-color: var(--color-bg-flightops);
+  color: var(--color-text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}

@@ -74,12 +74,6 @@ const flagSchema = new Schema(
 
 const alertSchema = new Schema(
   {
-    alert_id: {
-      type: String,
-      required: true,
-      unique: true,
-      index: true,
-    },
     series_id: {
       type: String,
       required: true,
