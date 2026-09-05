@@ -39,10 +39,10 @@ function findSeverity(trajectory, extremeField, pointField, softField, badBands)
 
   const severity = extremeHit ? "critical" : pointHit ? "firm" : "soft";
   const decidingHit = pointHit || softHit; // decidingHit.band is ALREADY the correct
-                                            // triggering band for this direction --
-                                            // no need to re-derive from band_point,
-                                            // which may belong to the OTHER direction
-                                            // in a both-directions-fire case.
+  // triggering band for this direction --
+  // no need to re-derive from band_point,
+  // which may belong to the OTHER direction
+  // in a both-directions-fire case.
 
   return {
     severity,
@@ -121,8 +121,8 @@ async function analyzeRootCause({ seriesId, direction, regionBreadthPct }) {
     if (demandStats && latest.demand_for_week > threshold) {
       return {
         label: "demand_spike",
-        explanation: `Actual demand (${latest.demand_for_week}) is well above the recent average (${demandStats.mean.toFixed(1)}) -- a real spike, not normal variation.`,
-        evidence: { field: "demand_for_week", value: latest.demand_for_week, threshold },
+        explanation: `Actual demand (${latest.demand_for_week}) breached the upper statistical threshold (${threshold.toFixed(1)}) -- a real spike, not normal variation.`,
+        evidence: { field: "demand_for_week", value: latest.demand_for_week, threshold, mean: demandStats.mean, std: demandStats.std },
         confidence: "high",
       };
     }
@@ -135,8 +135,8 @@ async function analyzeRootCause({ seriesId, direction, regionBreadthPct }) {
     if (demandStats && latest.demand_for_week < threshold) {
       return {
         label: "demand_drop",
-        explanation: `Actual demand (${latest.demand_for_week}) has fallen well below the recent average (${demandStats.mean.toFixed(1)}) while supply kept arriving on schedule.`,
-        evidence: { field: "demand_for_week", value: latest.demand_for_week, threshold },
+        explanation: `Actual demand (${latest.demand_for_week}) breached the lower statistical threshold (${threshold.toFixed(1)}) while supply kept arriving on schedule.`,
+        evidence: { field: "demand_for_week", value: latest.demand_for_week, threshold, mean: demandStats.mean, std: demandStats.std },
         confidence: "medium",
       };
     }
@@ -260,7 +260,7 @@ const ROOT_CAUSE_TO_FORCED_ACTION = {
 const UNIT_STOCKOUT_COST = 10; // Cu
 const UNIT_HOLDING_COST = 2;   // Co
 
-function buildRecommendation({ rootCause, direction, latestActual, demandStats }) {
+function buildRecommendation({ rootCause, direction, demandStats, safetyStockDays, projectedDOH, severity, trajectoryPoint, demandPoint, supplyPoint }) {
   const forcedAction = ROOT_CAUSE_TO_FORCED_ACTION[rootCause.label];
   if (forcedAction) {
     return {
@@ -273,11 +273,17 @@ function buildRecommendation({ rootCause, direction, latestActual, demandStats }
 
   if (direction === "understocking") {
     // demand_spike / supply_shortfall / chronic_undersupply all fall through here
-    const quantity = newsvendorReorderQuantity({ latestActual, demandStats });
+    const { quantity, math_breakdown } = calculateReorderQuantity({ demandStats, safetyStockDays, projectedDOH, severity, trajectoryPoint, demandPoint, supplyPoint });
+
+    let targetBound = "expected forecast";
+    if (severity === "critical") targetBound = "best-case bound";
+    else if (severity === "soft") targetBound = "worst-case bound";
+
     return {
       action_type: "reorder",
       quantity,
-      justification: `Root cause is ${rootCause.label} -- reordering ${quantity} units closes the projected gap.`,
+      math_breakdown,
+      justification: `Root cause is ${rootCause.label} -- reordering ${quantity} units closes the projected gap for the ${targetBound}.`,
       confidence: rootCause.confidence,
     };
   }
@@ -293,18 +299,38 @@ function buildRecommendation({ rootCause, direction, latestActual, demandStats }
   };
 }
 
-function newsvendorReorderQuantity({ latestActual, demandStats }) {
-  const inventoryPosition =
-    (latestActual.inventory || 0) +
-    (latestActual.confirmed_orders || 0) +
-    (latestActual.packed_orders || 0) +
-    (latestActual.in_transit_orders || 0);
+function calculateReorderQuantity({ demandStats, safetyStockDays, projectedDOH, severity, trajectoryPoint, demandPoint, supplyPoint }) {
+  const zeroRes = { quantity: 0, math_breakdown: null };
+  if (!demandStats || !safetyStockDays) return zeroRes;
 
-  const criticalRatio = UNIT_STOCKOUT_COST / (UNIT_STOCKOUT_COST + UNIT_HOLDING_COST);
-  const z = inverseNormalCDF(criticalRatio);
-  const orderUpToLevel = demandStats.mean + z * demandStats.std;
+  let boundDemand = demandStats.mean;
+  if (demandPoint) {
+    if (severity === "critical") boundDemand = demandPoint.upper;
+    else if (severity === "firm") boundDemand = demandPoint.point;
+    else if (severity === "soft") boundDemand = demandPoint.lower;
+  }
 
-  return Math.max(0, Math.round(orderUpToLevel - inventoryPosition));
+  // Convert weekly demand to daily demand
+  const dailyDemand = boundDemand / 7;
+
+  // The gap we need to close in days
+  const gapDays = Math.max(0, safetyStockDays - projectedDOH);
+  const rawQuantity = gapDays * dailyDemand;
+  const quantity = Math.max(0, Math.round(rawQuantity));
+
+  const projectedInventory = projectedDOH * dailyDemand;
+
+  return {
+    quantity,
+    math_breakdown: {
+      gap_days: gapDays,
+      daily_demand: dailyDemand,
+      weekly_demand: boundDemand,
+      projected_inventory: projectedInventory,
+      projected_doh: projectedDOH,
+      safety_stock: safetyStockDays
+    }
+  };
 }
 
 // Acklam's rational approximation of the inverse normal CDF (~1e-9 accuracy).
@@ -319,13 +345,13 @@ function inverseNormalCDF(p) {
   let q, r;
   if (p < pLow) {
     q = Math.sqrt(-2 * Math.log(p));
-    return (((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5]) / ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1);
+    return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
   } else if (p <= 1 - pLow) {
     q = p - 0.5; r = q * q;
-    return (((((a[0]*r+a[1])*r+a[2])*r+a[3])*r+a[4])*r+a[5])*q / (((((b[0]*r+b[1])*r+b[2])*r+b[3])*r+b[4])*r+1);
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
   } else {
     q = Math.sqrt(-2 * Math.log(1 - p));
-    return -(((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5]) / ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1);
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
   }
 }
 
@@ -345,4 +371,4 @@ function justificationFor(action, rootCause) {
 }
 
 
-module.exports = { detectAlertsFromTrajectory ,analyzeRootCause,buildRecommendation,newsvendorReorderQuantity,rollingStats};
+module.exports = { detectAlertsFromTrajectory, analyzeRootCause, buildRecommendation, calculateReorderQuantity, rollingStats };

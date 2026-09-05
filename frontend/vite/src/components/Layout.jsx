@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { LayoutDashboard, Database, Activity } from 'lucide-react';
+import { LayoutDashboard, Database, Activity, BookOpen } from 'lucide-react';
 
 export default function Layout() {
   return (
@@ -24,6 +24,18 @@ export default function Layout() {
           >
             <LayoutDashboard size={18} />
             Dashboard
+          </NavLink>
+          
+          <NavLink 
+            to="/system-logic"
+            className={({ isActive }) => 
+              `flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition ${
+                isActive ? 'bg-[#58a6ff]/10 text-[#58a6ff] border border-[#58a6ff]/20' : 'text-[#848d97] hover:bg-[#30363d]/50 hover:text-white'
+              }`
+            }
+          >
+            <BookOpen size={18} />
+            Engine Logic & Math
           </NavLink>
         </nav>
       </div>

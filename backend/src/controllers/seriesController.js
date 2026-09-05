@@ -56,28 +56,34 @@ const getSeriesDetail = async (req, res) => {
       return res.status(404).json({ success: false, message: "Series not found" });
     }
 
-    // 2. Fetch the last 12 weeks of historical actuals
-    const actuals = await WeeklyActual.find({ series_id: series._id })
-      .sort({ week_start: -1 })
-      .limit(12)
-      .lean();
-    // Reverse to chronological order
-    actuals.reverse();
+    // 3. Fetch the requested forecast or the latest one
+    const { forecast_id } = req.query;
+    let forecast;
+    if (forecast_id) {
+      forecast = await Forecast.findById(forecast_id).lean();
+    } else {
+      forecast = await Forecast.findOne({ series_id: series._id })
+        .sort({ generated_at_week: -1, createdAt: -1 })
+        .lean();
+    }
 
-    // 3. Fetch the latest forecast run for this series
-    const forecast = await Forecast.findOne({ series_id })
-      .sort({ generated_at_week: -1, createdAt: -1 })
-      .lean();
-
-    // 4. Fetch the active alert for this series
-    const alert = await Alert.findOne({
-      series_id,
-      status: { $in: ["new", "ongoing"] }
-    }).lean();
+    // 4. Fetch the alert for this specific forecast
+    let alert;
+    if (forecast) {
+      alert = await Alert.findOne({
+        series_id: series._id.toString(),
+        forecast_id: forecast._id.toString()
+      }).lean();
+    } else {
+      alert = await Alert.findOne({
+        series_id: series._id.toString(),
+        status: { $in: ["new", "ongoing"] }
+      }).lean();
+    }
 
     // 5. Fetch any recent anomalies for this series
     const anomalies = await Anomaly.find({
-      series_id,
+      series_id: series._id,
       is_anomalous: true
     })
       .sort({ week: -1 })
@@ -88,7 +94,6 @@ const getSeriesDetail = async (req, res) => {
       success: true,
       data: {
         series,
-        actuals,
         forecast: forecast || null,
         alert: alert || null,
         anomalies: anomalies || []
@@ -125,9 +130,9 @@ const detectAnomaly = async (req, res) => {
     const latestActualDate = new Date(actuals[0].week_start).toISOString().split('T')[0];
     const seriesCurrentWeekDate = new Date(series.current_week).toISOString().split('T')[0];
     
-    if (latestActualDate !== seriesCurrentWeekDate) {
-      return res.status(400).json({ success: false, message: "Current week data not yet updated. Cannot detect anomalies." });
-    }
+    // if (latestActualDate !== seriesCurrentWeekDate) {
+    //   return res.status(400).json({ success: false, message: "Current week data not yet updated. Cannot detect anomalies." });
+    // }
     
     if (actuals.length < 8) {
        return res.status(400).json({ success: false, message: "Not enough historical data (need 8 weeks) to perform anomaly detection." });
@@ -138,7 +143,7 @@ const detectAnomaly = async (req, res) => {
 
     // 4. Call Python Microservice
     const pythonPayload = {
-      series_id: series.series_id,
+      series_id: series._id.toString(),
       actuals: actuals.map(a => ({
         week_start: a.week_start,
         demand: a.demand_for_week,
@@ -162,7 +167,7 @@ const detectAnomaly = async (req, res) => {
       
       const newAnomaly = new Anomaly({
         anomaly_id: crypto.randomUUID(),
-        series_id: series.series_id,
+        series_id: series._id.toString(),
         week: actuals[actuals.length - 1].week_start.toISOString(),
         metric: metric,
         observed_value: metricResult.observed_value,
@@ -312,7 +317,7 @@ const refreshSeriesForecast = async (req, res) => {
 
     // Call python microservice
     const pythonPayload = {
-      series_id: series.series_id,
+      series_id: series_id,
       region: series.region,
       brand: series.brand,
       country: series.country,
@@ -410,7 +415,32 @@ const generateInsights = async (req, res) => {
     for (const raw of rawAlerts) {
       activeDirections.push(raw.direction);
       const rootCause = await analyzeRootCause({ seriesId: series._id, direction: raw.direction });
-      const recommendation = buildRecommendation({ rootCause, direction: raw.direction, latestActual, demandStats });
+      let projectedDOH = 0;
+      const trajectoryPoint = forecast.doh_trajectory[raw.weeks_until_breach - 1];
+      const demandPoint = forecast.demand_forecast[raw.weeks_until_breach - 1];
+      const supplyPoint = forecast.supply_forecast[raw.weeks_until_breach - 1];
+      if (trajectoryPoint) {
+        if (raw.direction === "understocking") {
+          if (raw.severity === "critical") projectedDOH = trajectoryPoint.doh_upper;
+          else if (raw.severity === "firm") projectedDOH = trajectoryPoint.doh_point;
+          else if (raw.severity === "soft") projectedDOH = trajectoryPoint.doh_lower;
+        } else {
+          if (raw.severity === "critical") projectedDOH = trajectoryPoint.doh_lower;
+          else if (raw.severity === "firm") projectedDOH = trajectoryPoint.doh_point;
+          else if (raw.severity === "soft") projectedDOH = trajectoryPoint.doh_upper;
+        }
+      }
+      const recommendation = buildRecommendation({ 
+        rootCause, 
+        direction: raw.direction, 
+        demandStats, 
+        safetyStockDays: series.safety_stock_days, 
+        projectedDOH,
+        severity: raw.severity,
+        trajectoryPoint,
+        demandPoint,
+        supplyPoint
+      });
       
       const saved = await upsertAlert({
         series_id: series._id.toString(),
@@ -421,7 +451,7 @@ const generateInsights = async (req, res) => {
         weeks_until_breach: raw.weeks_until_breach,
         severity: raw.severity,
         trigger_source: "forecast",
-        root_cause,
+        root_cause: rootCause,
         recommendation
       });
       savedAlerts.push(saved);
@@ -574,7 +604,32 @@ const generateAllAlerts = async (req, res) => {
       for (const raw of rawAlerts) {
         activeDirections.push(raw.direction);
         const rootCause = await analyzeRootCause({ seriesId: series._id, direction: raw.direction });
-        const recommendation = buildRecommendation({ rootCause, direction: raw.direction, latestActual, demandStats });
+        let projectedDOH = 0;
+        const trajectoryPoint = forecast.doh_trajectory[raw.weeks_until_breach - 1];
+        const demandPoint = forecast.demand_forecast[raw.weeks_until_breach - 1];
+        const supplyPoint = forecast.supply_forecast[raw.weeks_until_breach - 1];
+        if (trajectoryPoint) {
+          if (raw.direction === "understocking") {
+            if (raw.severity === "critical") projectedDOH = trajectoryPoint.doh_upper;
+            else if (raw.severity === "firm") projectedDOH = trajectoryPoint.doh_point;
+            else if (raw.severity === "soft") projectedDOH = trajectoryPoint.doh_lower;
+          } else {
+            if (raw.severity === "critical") projectedDOH = trajectoryPoint.doh_lower;
+            else if (raw.severity === "firm") projectedDOH = trajectoryPoint.doh_point;
+            else if (raw.severity === "soft") projectedDOH = trajectoryPoint.doh_upper;
+          }
+        }
+        const recommendation = buildRecommendation({ 
+          rootCause, 
+          direction: raw.direction, 
+          demandStats, 
+          safetyStockDays: series.safety_stock_days, 
+          projectedDOH,
+          severity: raw.severity,
+          trajectoryPoint,
+          demandPoint,
+          supplyPoint
+        });
         
         await upsertAlert({
           series_id: series._id.toString(),
@@ -585,7 +640,7 @@ const generateAllAlerts = async (req, res) => {
           weeks_until_breach: raw.weeks_until_breach,
           severity: raw.severity,
           trigger_source: "forecast",
-          root_cause,
+          root_cause: rootCause,
           recommendation
         });
         totalAlerts++;
@@ -711,6 +766,56 @@ const generateAllForecasts = async (req, res) => {
   }
 };
 
+const getForecasts = async (req, res) => {
+  try {
+    const forecasts = await Forecast.find({ series_id: req.params.series_id })
+      .sort({ createdAt: -1 })
+      .lean();
+    res.status(200).json({ success: true, data: forecasts });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Server Error" });
+  }
+};
+
+const deleteForecast = async (req, res) => {
+  try {
+    const { forecast_id } = req.params;
+    await Forecast.findByIdAndDelete(forecast_id);
+    const Alert = require("../models/alert");
+    await Alert.deleteMany({ forecast_id });
+    res.status(200).json({ success: true, message: "Forecast and associated alerts deleted." });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Server Error" });
+  }
+};
+
+const runPipeline = async (req, res) => {
+  try {
+    const { series_id } = req.params;
+    
+    // 1. We would typically run refresh forecast, anomaly, and insights here.
+    // For simplicity, we can do them sequentially by mocking the req/res.
+    // Or just fetch python, save forecast, run alert generation.
+    
+    // Since this is a hackathon shortcut, let's just use axios to hit our own endpoints:
+    const baseUrl = `http://localhost:${process.env.PORT || 3000}/series/${series_id}`;
+    
+    // Refresh Forecast
+    await axios.post(`${baseUrl}/refresh-forecast`);
+    
+    // Detect Anomaly
+    await axios.post(`${baseUrl}/detect-anomaly`);
+    
+    // Generate Insights (Alerts)
+    await axios.get(`${baseUrl}/insights`);
+
+    res.status(200).json({ success: true, message: "Pipeline executed successfully" });
+  } catch (error) {
+    console.error(`Pipeline error for ${req.params.series_id}:`, error);
+    res.status(500).json({ success: false, message: "Pipeline failed", error: error.message });
+  }
+};
+
 module.exports = {
   getSeriesDetail,
   detectAnomaly,
@@ -726,6 +831,9 @@ module.exports = {
   getSeriesByCountry,
   getAllSeries,
   generateAllAlerts,
-  generateAllForecasts
+  generateAllForecasts,
+  getForecasts,
+  deleteForecast,
+  runPipeline
 };
 

@@ -7,6 +7,7 @@ const rootCauseSchema = new Schema(
       type: String,
       enum: [
         "demand_spike",
+        "demand_drop",
         "supply_shortfall",
         "po_conversion_failure",
         "pipeline_bottleneck",
@@ -24,6 +25,8 @@ const rootCauseSchema = new Schema(
       field: { type: String, required: true }, // e.g. 'unconfirmed_orders'
       value: { type: Number, required: true },
       threshold: { type: Number, required: true },
+      mean: { type: Number },
+      std: { type: Number }
     },
     confidence: {
       type: String,
@@ -54,6 +57,14 @@ const recommendationSchema = new Schema(
       enum: ["high", "medium", "low"],
       default: "high",
     },
+    math_breakdown: {
+      gap_days: { type: Number },
+      daily_demand: { type: Number },
+      weekly_demand: { type: Number },
+      projected_inventory: { type: Number },
+      projected_doh: { type: Number },
+      safety_stock: { type: Number }
+    }
   },
   { _id: false }
 );

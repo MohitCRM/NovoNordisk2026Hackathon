@@ -58,7 +58,14 @@ def main():
         (diag_all['Product Group'] == args.product_group)
     )
     diag = diag_all[diag_mask].copy()
-    latest = latest_all[diag_mask].copy()
+    latest_mask = (
+        (latest_all['Region'] == args.region) &
+        (latest_all['Brand'] == args.brand) &
+        (latest_all['Country'] == args.country) &
+        (latest_all['MRP'] == args.mrp) &
+        (latest_all['Product Group'] == args.product_group)
+    )
+    latest = latest_all[latest_mask].copy()
 
     feature_cols = tl.get_feature_cols(feat_df)
     X_latest = latest[feature_cols]

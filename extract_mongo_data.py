@@ -32,7 +32,7 @@ def main():
         'country': 'Country',
         'mrp_method': 'MRP',
         'product_group': 'Product Group',
-        'assumed_safety_stock_days': 'Safety Stock Days'
+        'safety_stock_days': 'Safety Stock Days'
     })
     
     actuals_df = actuals_df.rename(columns={
@@ -52,7 +52,7 @@ def main():
     
     df = actuals_df.merge(series_df[['series_id_mongo', 'Region', 'Brand', 'Country', 'MRP', 'Product Group', 'Safety Stock Days']], on='series_id_mongo', how='left')
     
-    df = df.drop(columns=['series_id_mongo', '_id'])
+    df = df.drop(columns=['series_id_mongo', '_id', 'expected_stock_out', 'createdAt', 'updatedAt', '__v'], errors='ignore')
     
     df['week_start'] = pd.to_datetime(df['week_start']).dt.strftime('%Y-%m-%d')
     
